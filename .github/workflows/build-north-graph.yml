@@ -299,18 +299,36 @@ jobs:
         name: Download the 12 pinned public extracts
         run: |
           mkdir -p work/pbf
-          python3.12 - <<'PY'
-          import json, urllib.request, pathlib
-          m = json.loads(open('manifest/inputs-261215.json').read())
-          for name, item in m.items():
+          python3.12 - <<'PY_FETCH_NORTH'
+          import json, pathlib, subprocess, time
+          manifest = json.loads(pathlib.Path('manifest/inputs-261215.json').read_text())
+          transient_curl = {6, 7, 18, 28, 52, 55, 56}
+          transient_http = {'408', '500', '502', '503', '504'}
+          for name, item in manifest.items():
               dest = pathlib.Path('work/pbf') / (name + '.osm.pbf')
-              print('downloading', name, flush=True)
-              with urllib.request.urlopen(item['url'], timeout=120) as source, dest.open('wb') as output:
-                  import shutil
-                  shutil.copyfileobj(source, output, 1024 * 1024)
-              if dest.stat().st_size != item['expected']:
-                  raise SystemExit(f'Unexpected size for {name}')
-          PY
+              partial = dest.with_suffix('.part')
+              for attempt in range(1, 4):
+                  partial.unlink(missing_ok=True)
+                  print(f'downloading {name}: IPv4, attempt {attempt}/3', flush=True)
+                  result = subprocess.run([
+                      'curl', '--ipv4', '--fail', '--silent', '--show-error', '--location',
+                      '--proto', '=https', '--proto-redir', '=https',
+                      '--connect-timeout', '15', '--max-time', '420',
+                      '--write-out', '%{http_code}', '--output', str(partial), item['url'],
+                  ], stdout=subprocess.PIPE, text=True, check=False)
+                  http = result.stdout.strip() or '000'
+                  if result.returncode == 0:
+                      if partial.stat().st_size != item['expected']:
+                          print(f'::error title=Geofabrik extract size::{name}: expected {item["expected"]} bytes, got {partial.stat().st_size}', flush=True)
+                          raise SystemExit(1)
+                      partial.rename(dest)
+                      break
+                  retryable = result.returncode in transient_curl or http in transient_http
+                  if not retryable or attempt == 3:
+                      print(f'::error title=Geofabrik download::{name}: curl exit {result.returncode}, HTTP {http}, attempt {attempt}/3', flush=True)
+                      raise SystemExit(1)
+                  time.sleep(5 * attempt)
+          PY_FETCH_NORTH
       - if: inputs.build
         name: Build graph
         run: bash scripts/build-graph.sh work

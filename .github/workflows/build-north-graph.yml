@@ -1,30 +1,334 @@
 name: build-north-graph
-
 on:
   workflow_dispatch:
-
+    inputs:
+      build:
+        description: "Compile, validate and publish OSM graph (off = disk preflight only)"
+        type: boolean
+        default: false
 permissions:
   contents: read
-
 jobs:
-  disk:
-    if: ${{ toJSON(github.event.repository.private) == 'false' && github.ref_name == github.event.repository.default_branch }}
+  build:
+    if: toJSON(github.event.repository.private) == 'false' && github.ref_name == github.event.repository.default_branch
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 350
     steps:
-      - name: Measure runner disk with the graph recipe cleanup
+      - name: Free preinstalled runner software
+        run: |
+          df -PB1 "$GITHUB_WORKSPACE"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/chromium /usr/local/julia* || true
+          df -PB1 "$GITHUB_WORKSPACE"
+      - name: Disk gate (fail fast if under 19 GB free)
+        run: |
+          avail=$(df -PB1 "$GITHUB_WORKSPACE" | awk 'NR==2{print $4}')
+          echo "free bytes: $avail"
+          test "$avail" -ge 19000000000
+      - if: inputs.build
+        name: Set up the neutral OSM recipe
         shell: bash
         run: |
           set -euo pipefail
-          printf 'Available bytes before cleanup:\n'
-          df -PB1 "$GITHUB_WORKSPACE"
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/chromium /usr/local/julia* || true
-          printf 'Available bytes after cleanup:\n'
-          df -PB1 "$GITHUB_WORKSPACE"
-          available=$(df -PB1 "$GITHUB_WORKSPACE" | awk 'NR==2{print $4}')
-          printf 'Available bytes: %s\n' "$available"
-          if (( available < 19000000000 )); then
-            echo 'Not enough disk for the full graph. Stop here.'
-            exit 3
-          fi
-          echo 'Disk gate passed. No data downloaded or built.'
+          mkdir -p manifest scripts
+          cat > LICENSE <<'NORTH_OSM_RECIPE_0_END'
+          MIT License
+
+          Copyright (c) 2026 spain-north-osm-valhalla-graph contributors
+
+          Permission is hereby granted, free of charge, to any person obtaining a copy
+          of this software and associated documentation files (the "Software"), to deal
+          in the Software without restriction, including without limitation the rights
+          to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+          copies of the Software, and to permit persons to whom the Software is
+          furnished to do so, subject to the following conditions:
+
+          The above copyright notice and this permission notice shall be included in all
+          copies or substantial portions of the Software.
+
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+          IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+          FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+          AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+          LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+          OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+          SOFTWARE.
+          NORTH_OSM_RECIPE_0_END
+          cat > manifest/inputs-261215.json <<'NORTH_OSM_RECIPE_1_END'
+          {
+            "aragon": {
+              "exact_size": true,
+              "expected": 96699398,
+              "have": 96699398,
+              "modified": "Wed, 16 Dec 2026 00:14:30 GMT",
+              "sha256": "9e2df46ed43064a476a3ce0e9d2b71b1315671e01077e5ef44559eb0e67d5996",
+              "url": "https://download.geofabrik.de/europe/spain/aragon/aragon-261215.osm.pbf"
+            },
+            "asturias": {
+              "exact_size": true,
+              "expected": 36982996,
+              "have": 36982996,
+              "modified": "Wed, 16 Dec 2026 00:14:13 GMT",
+              "sha256": "fc50d1ed625af7a69e3ff77b046d9325db7170c27f1af9f14e63e35e6fd38638",
+              "url": "https://download.geofabrik.de/europe/spain/asturias/asturias-261215.osm.pbf"
+            },
+            "cantabria": {
+              "exact_size": true,
+              "expected": 35841910,
+              "have": 35841910,
+              "modified": "Wed, 16 Dec 2026 00:14:40 GMT",
+              "sha256": "e1de6f40551bcfa81041dd089c174a5c2d939c2a0da29066992cf93af6c38d66",
+              "url": "https://download.geofabrik.de/europe/spain/cantabria/cantabria-261215.osm.pbf"
+            },
+            "castilla-la-mancha": {
+              "exact_size": true,
+              "expected": 108021930,
+              "have": 108021930,
+              "modified": "Wed, 16 Dec 2026 00:14:20 GMT",
+              "sha256": "7ed6efd029b281221d7db2a4a83d4ffa72c3835c925a4405856c8646f9f44a26",
+              "url": "https://download.geofabrik.de/europe/spain/castilla-la-mancha/castilla-la-mancha-261215.osm.pbf"
+            },
+            "castilla-y-leon": {
+              "exact_size": true,
+              "expected": 179910498,
+              "have": 179910498,
+              "modified": "Wed, 16 Dec 2026 00:14:33 GMT",
+              "sha256": "853c104770e55a5a667736437bcfad68ad39ceca030a97bfa3511bd86a9b350d",
+              "url": "https://download.geofabrik.de/europe/spain/castilla-y-leon/castilla-y-leon-261215.osm.pbf"
+            },
+            "cataluna": {
+              "exact_size": true,
+              "expected": 275617619,
+              "have": 275617619,
+              "modified": "Wed, 16 Dec 2026 00:14:10 GMT",
+              "sha256": "fa116500c5816b4b6c058fbda1dd5f91cd663694e5a85b175896f7a300a5c70e",
+              "url": "https://download.geofabrik.de/europe/spain/cataluna/cataluna-261215.osm.pbf"
+            },
+            "galicia": {
+              "exact_size": true,
+              "expected": 112949033,
+              "have": 112949033,
+              "modified": "Wed, 16 Dec 2026 00:13:52 GMT",
+              "sha256": "0190a017aaaa49680852fa5ea144f6158f8a9c91d8296412652eb99537652104",
+              "url": "https://download.geofabrik.de/europe/spain/galicia/galicia-261215.osm.pbf"
+            },
+            "la-rioja": {
+              "exact_size": true,
+              "expected": 14688484,
+              "have": 14688484,
+              "modified": "Wed, 16 Dec 2026 00:14:33 GMT",
+              "sha256": "206197f122bcd4ed02f70d1ec71ae546c073667887ed8edf4dc16cf8d5f04ad1",
+              "url": "https://download.geofabrik.de/europe/spain/la-rioja/la-rioja-261215.osm.pbf"
+            },
+            "madrid": {
+              "exact_size": true,
+              "expected": 86173785,
+              "have": 86173785,
+              "modified": "Wed, 16 Dec 2026 00:14:11 GMT",
+              "sha256": "da8b41b3250aad47db4716c7688f6b840280b81f8a4b03cc1376097b06fd95ea",
+              "url": "https://download.geofabrik.de/europe/spain/madrid/madrid-261215.osm.pbf"
+            },
+            "navarra": {
+              "exact_size": true,
+              "expected": 37870245,
+              "have": 37870245,
+              "modified": "Wed, 16 Dec 2026 00:13:57 GMT",
+              "sha256": "b56f3875cf837b1b63054c04e71a32ba318c485b62c1397af4c63df0ae6414ff",
+              "url": "https://download.geofabrik.de/europe/spain/navarra/navarra-261215.osm.pbf"
+            },
+            "pais-vasco": {
+              "exact_size": true,
+              "expected": 69770300,
+              "have": 69770300,
+              "modified": "Wed, 16 Dec 2026 00:14:15 GMT",
+              "sha256": "c6dc2f58ab490f7a7f10c584062d2ecc25e29089deaa3c0905805098cc97796f",
+              "url": "https://download.geofabrik.de/europe/spain/pais-vasco/pais-vasco-261215.osm.pbf"
+            },
+            "valencia": {
+              "exact_size": true,
+              "expected": 142263508,
+              "have": 142263508,
+              "modified": "Wed, 16 Dec 2026 00:14:40 GMT",
+              "sha256": "b02fcc0fe7e8dfe5ea0845ae2b3e36e4a71981a5822fd73fd96e094973f41bfa",
+              "url": "https://download.geofabrik.de/europe/spain/valencia/valencia-261215.osm.pbf"
+            }
+          }
+          NORTH_OSM_RECIPE_1_END
+          cat > scripts/verify-inputs.py <<'NORTH_OSM_RECIPE_2_END'
+          #!/usr/bin/env python3
+          """Offline verifier; no downloads, network, installation, or build."""
+          import hashlib
+          import json
+          import pathlib
+          import re
+          import sys
+
+          REGIONS = ('galicia', 'asturias', 'cantabria', 'pais-vasco', 'navarra', 'la-rioja',
+                     'castilla-y-leon', 'aragon', 'cataluna', 'valencia', 'madrid', 'castilla-la-mancha')
+          if len(sys.argv) != 3:
+              sys.exit('Usage: python3 verify-north-inputs.py MANIFEST SOURCE_DIR')
+          manifest_path, source_dir = map(pathlib.Path, sys.argv[1:]); manifest = json.loads(manifest_path.read_text())
+          if set(manifest) != set(REGIONS):
+              sys.exit('Manifest is not exactly the 12 approved input regions')
+          total = 0
+          for name in REGIONS:
+              item = manifest[name]; size = item['expected']; expected = item['sha256']; path = source_dir / (name + '.osm.pbf')
+              url = 'https://download.geofabrik.de/europe/spain/' + name + '/' + name + '-261215.osm.pbf'
+              if type(size) is not int or size <= 0 or not re.fullmatch(r'[a-f0-9]{64}', expected) or item['url'] != url:
+                  sys.exit('Invalid pinned metadata: ' + name)
+              if not path.is_file() or path.stat().st_size != size:
+                  sys.exit('File missing or wrong size: ' + name)
+              sha = hashlib.sha256()
+              with path.open('rb') as inp:
+                  for block in iter(lambda: inp.read(1024 * 1024), b''):
+                      sha.update(block)
+              if sha.hexdigest() != expected:
+                  sys.exit('SHA-256 mismatch: ' + name)
+              total += size
+              print(f'OK {name}: {size} bytes')
+          if total != 1196789706:
+              sys.exit('Unexpected total')
+          print(f'OK all 12: {total} bytes')
+          NORTH_OSM_RECIPE_2_END
+          cat > scripts/build-graph.sh <<'NORTH_OSM_RECIPE_3_END'
+          #!/usr/bin/env bash
+          # Build the merged Valhalla graph from verified public OSM extracts. No private data involved.
+          set -euo pipefail
+          WORK=$(realpath "${1:?work dir}"); SRC="$WORK/pbf"; OUT="$WORK/out"
+          python3 scripts/verify-inputs.py manifest/inputs-261215.json "$SRC"
+          test ! -e "$OUT"
+          mkdir -p "$OUT/tiles"
+          osmium merge -f 'pbf,pbf_compression=lz4' -o "$WORK/northwest.pbf" "$SRC"/{galicia,asturias,cantabria,pais-vasco,navarra,la-rioja,castilla-y-leon}.osm.pbf
+          osmium merge -f 'pbf,pbf_compression=lz4' -o "$WORK/center-east.pbf" "$SRC"/{aragon,cataluna,valencia,madrid,castilla-la-mancha}.osm.pbf
+          osmium merge -f 'pbf,pbf_compression=lz4' -o "$WORK/north-merged.osm.pbf" "$WORK/northwest.pbf" "$WORK/center-east.pbf"
+          printf '%s  %s\n' 0a6dd18b688b11e86db6a938c985adfbecf8d0834ee71bed556c8be41d565624 "$WORK/north-merged.osm.pbf" | sha256sum -c -
+          rm -f "$WORK/northwest.pbf" "$WORK/center-east.pbf"
+          avail=$(df -PB1 "$WORK" | awk 'NR==2{print $4}')
+          test "$avail" -ge 15000000000 || { echo 'Less than 15 GB after merge; stopping'; exit 3; }
+          [[ $(valhalla_build_tiles --version 2>&1) == *3.9.3* ]]
+          export OSMIUM_POOL_THREADS=1
+          cd "$OUT"
+          valhalla_build_config > config-template.json
+          python3 - <<'PY'
+          import json,pathlib
+          root=pathlib.Path.cwd();c=json.loads((root/'config-template.json').read_text());d=c['mjolnir']
+          d.update(tile_dir=str(root/'tiles'),tile_extract=str(root/'north-graph.tar'),concurrency=1,include_pedestrian=False,include_bicycle=False,include_driving=True,max_cache_size=240_000_000,use_lru_mem_cache=True,lru_mem_cache_hard_control=True)
+          for k in ('tile_url','tile_url_gz','tile_url_remote','traffic_extract','traffic_url'):d.pop(k,None)
+          c.pop('httpd',None);(root/'valhalla.json').write_text(json.dumps(c))
+          PY
+          PBF="$WORK/north-merged.osm.pbf"
+          valhalla_build_tiles -c valhalla.json -e parseways "$PBF" 2>&1 | tee 01-parseways.log
+          valhalla_build_tiles -c valhalla.json -s parserelations -e parsenodes "$PBF" 2>&1 | tee 02-relations-nodes.log
+          valhalla_build_tiles -c valhalla.json -s buildareas -e build "$PBF" 2>&1 | tee 03-build.log
+          valhalla_build_tiles -c valhalla.json -s enhance -e cleanup "$PBF" 2>&1 | tee 04-validate.log
+          valhalla_build_extract -c valhalla.json
+          sha256sum north-graph.tar | tee north-graph.sha256
+          NORTH_OSM_RECIPE_3_END
+          cat > scripts/qa-routes.py <<'NORTH_OSM_RECIPE_4_END'
+          #!/usr/bin/env python3
+          """Connectivity checks, not a claim of HGV regulatory coverage."""
+          import json
+          import math
+          from pathlib import Path
+          from valhalla import Actor, ValhallaError
+          import argparse
+
+          cli=argparse.ArgumentParser()
+          cli.add_argument('--local-east-smoke',type=Path,help='Local QA only: tests the already built eastern fixture')
+          args=cli.parse_args()
+          out = Path('work/out').resolve() if args.local_east_smoke is None else args.local_east_smoke.parent.resolve()
+          cfg = json.loads((out / 'valhalla.json').read_text())
+          # Check the exact distributable artifact, not the loose source tiles.
+          cfg['mjolnir']['tile_dir'] = str(out / 'no-loose-tiles')
+          cfg['mjolnir']['tile_extract']=str(out / ('north-graph.tar' if args.local_east_smoke is None else args.local_east_smoke.name))
+          assert Path(cfg['mjolnir']['tile_extract']).is_file()
+          actor = Actor(cfg)
+          places = {'A Coruna':(43.3623,-8.4115), 'Barcelona':(41.3874,2.1686),
+                    'Bilbao':(43.263,-2.935), 'Valencia':(39.4699,-0.3763),
+                    'Navia':(43.540,-6.723), 'Ribadeo':(43.5368,-7.0414),
+                    'Madrid':(40.4168,-3.7038), 'Burgos':(42.3439,-3.6969), 'Zaragoza':(41.6488,-0.8891)}
+          cases = [(['A Coruna','Zaragoza','Barcelona'],800,1450), (['Bilbao','Valencia'],500,950),
+                   (['Valencia','Barcelona'],280,550), (['Navia','Ribadeo'],20,65), (['Madrid','Burgos'],200,340)]
+          truck = dict(height=3.7,width=2.5,length=12,weight=18,axle_load=7,axle_count=3,hazmat=False)
+          def location(pt):
+              return {'lat':pt[0],'lon':pt[1],'type':'break','radius':250,'search_cutoff':250}
+
+          def request(points):
+              return {'locations':[location(p) for p in points],'costing':'truck','units':'kilometers','costing_options':{'truck':truck}}
+
+          report = []
+          for names, lo, hi in (cases if args.local_east_smoke is None else cases[2:3]):
+              for route in (names, names[::-1]):
+                  trip = actor.route(request([places[n] for n in route]))['trip']
+                  km, sec = trip['summary']['length'], trip['summary']['time']
+                  assert lo <= km <= hi and math.isfinite(sec) and sec > 0, (route, km, sec)
+                  assert len(trip['legs']) == len(route)-1 and all(l['shape'] and l['maneuvers'] for l in trip['legs']), route
+                  report.append({'route':route,'km':km,'seconds':sec,'costing':'truck','legs':len(trip['legs'])})
+          try:
+              actor.route(request([(37.3891,-5.9845),places['Barcelona']]))
+          except ValhallaError as e:
+              assert str(e) == 'No suitable edges near location', str(e)
+              report.append({'outside_area':'Sevilla','rejected':True,'reason':str(e)})
+          else:
+              raise AssertionError('Expected explicit rejection for Sevilla')
+          if args.local_east_smoke is None:
+              (out / 'qa-routes.json').write_text(json.dumps(report,indent=2)+'\n')
+          print(json.dumps(report,indent=2))
+          NORTH_OSM_RECIPE_4_END
+      - if: inputs.build
+        name: Toolchain (Osmium 1.13.1 and Valhalla 3.9.3, pinned by hash)
+        run: |
+          test "$(python3.12 -c 'import sys; print(sys.version_info[:2])')" = '(3, 12)'
+          mkdir -p "$RUNNER_TEMP/osmium"
+          curl -fsSL --retry 2 --max-time 120 -o "$RUNNER_TEMP/osmium/osmium.deb" 'https://deb.debian.org/debian/pool/main/o/osmium-tool/osmium-tool_1.13.1-1_amd64.deb'
+          curl -fsSL --retry 2 --max-time 120 -o "$RUNNER_TEMP/osmium/boost.deb" 'https://deb.debian.org/debian/pool/main/b/boost1.74/libboost-program-options1.74.0_1.74.0+ds1-21_amd64.deb'
+          (cd "$RUNNER_TEMP/osmium"; printf '%s\n' '13c2ec30b3ee82f369e638705ee5607e302168b500524d31078aa2215a3dff68  osmium.deb' '94b9461b92d24df7926eebc29c57e8360ea127afd99e264d640c9d2ff6db8bb7  boost.deb' | sha256sum -c -; dpkg-deb -x osmium.deb .; dpkg-deb -x boost.deb .)
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/osmium/usr/lib/x86_64-linux-gnu"
+          "$RUNNER_TEMP/osmium/usr/bin/osmium" --version
+          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/osmium/usr/bin" >> "$GITHUB_PATH"
+          python3.12 -m venv "$RUNNER_TEMP/graph-venv"
+          mkdir -p "$RUNNER_TEMP/wheels"
+          curl -fsSL --retry 2 --max-time 180 -o "$RUNNER_TEMP/wheels/pyvalhalla-3.9.3-cp312-abi3-manylinux_2_28_x86_64.whl" 'https://files.pythonhosted.org/packages/33/04/1ac26dad7a2933684b03a7569ad519777eeb1742c1942eba76144504d5a8/pyvalhalla-3.9.3-cp312-abi3-manylinux_2_28_x86_64.whl' 
+          echo "3b9aea5b8035ca5a5cb3073f8ca36a85402ec6cc6b629e47f3f1e7bc5a4d7873  $RUNNER_TEMP/wheels/pyvalhalla-3.9.3-cp312-abi3-manylinux_2_28_x86_64.whl" | sha256sum -c -
+          "$RUNNER_TEMP/graph-venv/bin/python" -m pip install --no-index --no-deps "$RUNNER_TEMP/wheels/pyvalhalla-3.9.3-cp312-abi3-manylinux_2_28_x86_64.whl"
+          echo "$RUNNER_TEMP/graph-venv/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/graph-venv/lib/python3.12/site-packages/valhalla/bin" >> "$GITHUB_PATH"
+      - if: inputs.build
+        name: Download the 12 pinned public extracts
+        run: |
+          mkdir -p work/pbf
+          python3.12 - <<'PY'
+          import json, urllib.request, pathlib
+          m = json.loads(open('manifest/inputs-261215.json').read())
+          for name, item in m.items():
+              dest = pathlib.Path('work/pbf') / (name + '.osm.pbf')
+              print('downloading', name, flush=True)
+              with urllib.request.urlopen(item['url'], timeout=120) as source, dest.open('wb') as output:
+                  import shutil
+                  shutil.copyfileobj(source, output, 1024 * 1024)
+              if dest.stat().st_size != item['expected']:
+                  raise SystemExit(f'Unexpected size for {name}')
+          PY
+      - if: inputs.build
+        name: Build graph
+        run: bash scripts/build-graph.sh work
+      - if: inputs.build
+        name: QA cross-region routes
+        run: python3 scripts/qa-routes.py
+      - if: inputs.build
+        name: Publish release asset with ODbL attribution
+        run: |
+          test "$(stat -c %s work/out/north-graph.tar)" -lt 2147483648 || { echo 'Release asset too large; stopped without upload'; exit 3; }
+          (cd work/out && sha256sum -c north-graph.sha256)
+          cat > ATTRIBUTION.txt <<'TXT'
+          Contains information (c) OpenStreetMap contributors, available under the
+          Open Database License (ODbL) 1.0: https://opendatacommons.org/licenses/odbl/
+          The routing graph in north-graph.tar is a Derivative Database distributed under ODbL 1.0.
+          Built with Valhalla 3.9.3 (MIT) from Geofabrik extracts, snapshot 261215.
+          TXT
+          gh release create north-261215 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft work/out/north-graph.tar work/out/north-graph.sha256 work/out/qa-routes.json ATTRIBUTION.txt --title "North graph 261215" --notes-file ATTRIBUTION.txt
+          gh release edit north-261215 --repo "$GITHUB_REPOSITORY" --draft=false
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

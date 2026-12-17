@@ -74,7 +74,7 @@ jobs:
           probe() { df -PB1 "$WORK"; awk '/^MemAvailable:/{print}' /proc/meminfo; }
           probe; time -p valhalla_build_tiles -c valhalla.json -e parseways "$PBF" 2>&1 | tee 01-parseways.log
           probe; time -p valhalla_build_tiles -c valhalla.json -s parserelations -e parsenodes "$PBF" 2>&1 | tee 02-relations-nodes.log
-          probe; time -p valhalla_build_tiles -c valhalla.json -s buildareas -e build "$PBF" 2>&1 | tee 03-build.log
+          probe; time -p valhalla_build_tiles -c valhalla.json -s constructedges -e build "$PBF" 2>&1 | tee 03-build.log
           probe; time -p valhalla_build_tiles -c valhalla.json -s enhance -e cleanup "$PBF" 2>&1 | tee 04-validate.log
           probe; valhalla_build_extract -c valhalla.json
           sha256sum spain-graph.tar | tee spain-graph.sha256
@@ -147,6 +147,70 @@ jobs:
                       record={'route':route,'status':'explicit ferry in graph; rejected as road-only','reason':'Ferry edges are not verified for truck use'}
                   print('Water guard passed:',record,flush=True)
                   report['water_cases'].append(record)
+          def decode_shape(line):
+              lat=lon=i=0; coords=[]
+              while i<len(line):
+                  delta=[]
+                  for _ in range(2):
+                      shift=val=0
+                      while True:
+                          ch=ord(line[i])-63; i+=1; val|=(ch&31)<<shift
+                          if not ch&32: break
+                          shift+=5
+                      delta.append(~(val>>1) if val&1 else val>>1)
+                  lat+=delta[0]; lon+=delta[1]
+                  coords.append({'lat':lat/1e6,'lon':lon/1e6})
+              return coords
+
+          def id_pair(x):
+              return (x.get('edge_info',{}).get('way_id',0),x.get('edge_id',{}).get('value'))
+
+          def at(pt,radius=40):
+              return actor.locate({'locations':[dict(pt,radius=radius,minimum_reachability=1,search_cutoff=max(55,radius))],
+                                   'costing':'truck','costing_options':{'truck':truck},'verbose':True})[0].get('edges',[])
+
+          def ids_qa():
+              import subprocess
+              samples={'Madrid oeste':(40.41179,-3.72398,125,True),'Madrid este':(40.40743,-3.67847,65,True),
+                       'Tenerife':(28.4636,-16.2518,100,False),'Gran Canaria':(28.1248,-15.43,100,False),
+                       'Mallorca':(39.570,2.6502,100,False),'Menorca':(39.8890,4.2653,120,False),'Ibiza':(38.9100,1.4350,120,False)}
+              evidence={'tunnels_and_islands':{},'route_locate':[]}
+              real_ids=set()
+              for name,(lat,lon,radius,tunnel) in samples.items():
+                  candidates=[e for e in at({'lat':lat,'lon':lon},radius) if e.get('distance',1e6)<=radius and (not tunnel or e.get('edge',{}).get('tunnel') is True)]
+                  assert candidates, ('No candidates in the expected road or tunnel sample',name)
+                  pairs=[id_pair(e) for e in candidates]
+                  assert all(w>0 and isinstance(i,int) for w,i in pairs), ('Missing OSM or directed edge ID',name,pairs[:8])
+                  chosen=sorted({w for w,i in pairs})[:5]; real_ids.update(chosen)
+                  evidence['tunnels_and_islands'][name]={'candidate_count':len(pairs),'tunnel_flag_required':tunnel,'positive_osm_way_id_examples':chosen}
+              # Edge-walk the exact route shape, then correlate on the same graph with locate.
+              for names in (('Santa Cruz de Tenerife','La Laguna'),('Las Palmas','Telde'),('Palma','Inca')):
+                  for labels in (names,names[::-1]):
+                      trip=get_trip(labels); assert not ferry(trip)
+                      shape=decode_shape(trip['legs'][0]['shape'])
+                      filters=['edge.way_id','edge.id','edge.begin_shape_index','edge.end_shape_index']
+                      trace=actor.trace_attributes({'shape':shape,'costing':'truck','costing_options':{'truck':truck},
+                             'shape_match':'edge_walk','filters':{'action':'include','attributes':filters}})
+                      rows=trace['edges']; assert len(rows)>=6, (labels,len(rows))
+                      assert all(isinstance(e.get('id'),int) and e.get('way_id',0)>0 for e in rows), ('Trace missing positive way IDs',labels)
+                      chosen=rows[:24]; matches=0
+                      for e in chosen:
+                          lo=e['begin_shape_index']; hi=e['end_shape_index']; pt=shape[(lo+hi)//2]
+                          pair=(e['way_id'],e['id'])
+                          matches+=pair in {id_pair(w) for w in at(pt)}
+                      assert matches>=max(6,math.ceil(len(chosen)*0.80)), ('Route vs locate ID mismatch',labels,matches,len(chosen))
+                      real_ids.update(e['way_id'] for e in chosen[:3])
+                      evidence['route_locate'].append({'route':labels,'traced_edges_with_positive_ids':len(rows),'sampled_edges':len(chosen),'same_way_id_and_directed_edge_id_seen_by_locate':matches})
+              # Check those positive IDs are genuine ways from the merged pinned PBF, not arbitrary positive values.
+              hit=out/'qa-way-ids.osm'
+              subprocess.run(['osmium','getid','--no-progress','-O','-o',str(hit),str(out.parent/'spain-merged.osm.pbf'),*[f'w{i}' for i in sorted(real_ids)]],check=True)
+              import xml.etree.ElementTree as ET
+              observed={int(el.attrib['id']) for el in ET.parse(hit).getroot().findall('way')}
+              assert observed==real_ids, ('Source way IDs differ',sorted(real_ids-observed))
+              evidence['sample_ids_verified_in_pinned_input']=len(observed)
+              return evidence
+
+          report['way_id_qa']=ids_qa()
           (out/'qa-spain-routes.json').write_text(json.dumps(report,indent=2)+'\n')
           SPAIN_RECIPE_LOCAL_3_END
           cat > LICENSE <<'SPAIN_RECIPE_LOCAL_4_END'
@@ -245,7 +309,7 @@ jobs:
           PY_FETCH_SPAIN
       - name: Build one Spain-wide graph (and recheck 18 GB after merge)
         run: bash scripts/build-spain-graph.sh work
-      - name: QA road connectivity and water crossings on the written tar
+      - name: QA roads, water crossings and real OSM way IDs on the written tar
         run: python3.12 scripts/qa-spain-routes.py
       - name: Publish only the OSM graph, route QA, hashes and attribution
         env:
@@ -259,8 +323,9 @@ jobs:
           Contains information © OpenStreetMap contributors: https://www.openstreetmap.org/copyright
           The derived routing database spain-graph.tar is distributed under ODbL 1.0: https://opendatacommons.org/licenses/odbl/1-0/
           Sources: Geofabrik Spain and Canary Islands, matching OSM replication cut 261216.
-          Connectivity QA is not verification of legal HGV restrictions, temporary signs, tunnel restrictions, ferries or road safety.
+          This build restores the persisted OSM way ID metadata. It leaves the earlier release unchanged.
+          Connectivity and way ID QA are not verification of legal HGV restrictions, temporary signs, tunnel restrictions, ferries or road safety.
           This release contains only OSM data and build evidence. It is not an app or an Android map package.
           ATTR_SPAIN
-          gh release create spain-261216 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft work/out/spain-graph.tar work/out/spain-graph.sha256 work/out/qa-spain-routes.json work/merged.sha256 ATTRIBUTION.txt --title 'Spain OSM routing graph 261216' --notes-file ATTRIBUTION.txt
-          gh release edit spain-261216 --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release create spain-261216-wayids-v2 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft work/out/spain-graph.tar work/out/spain-graph.sha256 work/out/qa-spain-routes.json work/merged.sha256 ATTRIBUTION.txt --title 'Spain OSM routing graph 261216 with OSM way IDs' --notes-file ATTRIBUTION.txt
+          gh release edit spain-261216-wayids-v2 --repo "$GITHUB_REPOSITORY" --draft=false

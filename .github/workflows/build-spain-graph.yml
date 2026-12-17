@@ -202,10 +202,10 @@ jobs:
               dest = pathlib.Path('work/pbf') / (name + '.osm.pbf')
               partial = dest.with_suffix('.part')
               expected = item['expected']
-              for attempt in range(1, 4):
+              for attempt in range(1, 6):
                   saved = partial.stat().st_size if partial.exists() else 0
                   if saved < expected:
-                      print(f'downloading {name}: IPv4, attempt {attempt}/3, {saved}/{expected} bytes already saved', flush=True)
+                      print(f'downloading {name}: IPv4, attempt {attempt}/5, {saved}/{expected} bytes already saved', flush=True)
                       result = subprocess.run([
                           'curl', '--ipv4', '--fail', '--silent', '--show-error', '--location',
                           '--proto', '=https', '--proto-redir', '=https',
@@ -237,11 +237,11 @@ jobs:
                       retryable = True
                   else:
                       retryable = code in transient_curl or http in transient_http
-                  print(f'{name}: curl exit {code}, HTTP {http}, {size}/{expected} bytes after attempt {attempt}/3', flush=True)
-                  if not retryable or attempt == 3:
-                      print(f'::error title=Geofabrik download::{name}: curl exit {code}, HTTP {http}, {size}/{expected} bytes, attempt {attempt}/3', flush=True)
+                  print(f'{name}: curl exit {code}, HTTP {http}, {size}/{expected} bytes after attempt {attempt}/5', flush=True)
+                  if not retryable or attempt == 5:
+                      print(f'::error title=Geofabrik download::{name}: curl exit {code}, HTTP {http}, {size}/{expected} bytes, attempt {attempt}/5', flush=True)
                       raise SystemExit(1)
-                  time.sleep(5 * attempt)
+                  time.sleep(min(180, 90 + 30 * attempt))
           PY_FETCH_SPAIN
       - name: Build one Spain-wide graph (and recheck 18 GB after merge)
         run: bash scripts/build-spain-graph.sh work

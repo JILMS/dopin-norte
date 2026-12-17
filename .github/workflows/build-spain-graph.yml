@@ -1,0 +1,246 @@
+name: build-spain-graph
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: ${{ github.repository == 'JILMS/dopin-norte' && github.ref_name == github.event.repository.default_branch && toJSON(github.event.repository.private) == 'false' }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Spain disk gate before all downloads (24 GB after cleanup)
+        run: |
+          set -euo pipefail
+          df -PB1 "$GITHUB_WORKSPACE"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/chromium /usr/local/julia* || true
+          bytes=$(df -PB1 "$GITHUB_WORKSPACE" | awk 'NR==2{print $4}')
+          echo "Available bytes after cleanup: $bytes"
+          if (( bytes < 24000000000 )); then echo '::error title=Spain disk gate::Less than 24 GB after cleanup; no input download'; exit 3; fi
+      - name: Prepare the neutral national OSM build recipe
+        run: |
+          set -euo pipefail
+          mkdir -p manifest scripts
+          cat > manifest/spain-inputs.json <<'SPAIN_RECIPE_LOCAL_0_END'
+          {
+            "spain": {
+              "url": "https://download.geofabrik.de/europe/spain/spain-261216.osm.pbf",
+              "expected": 1512619640,
+              "sha256": "a9f0ab1277f1e56b116f09bee840d8e77f89ee2f42691887014b3bffc04b0ad1"
+            },
+            "canary-islands": {
+              "url": "https://download.geofabrik.de/africa/canary-islands/canary-islands-261216.osm.pbf",
+              "expected": 61116708,
+              "sha256": "9699f30b312e4ae2f8b6479746a49fc03c00e7adab8bf238ffe46ba3c2708092"
+            }
+          }
+          SPAIN_RECIPE_LOCAL_0_END
+          cat > manifest/spain-inputs.sha256 <<'SPAIN_RECIPE_LOCAL_1_END'
+          a9f0ab1277f1e56b116f09bee840d8e77f89ee2f42691887014b3bffc04b0ad1  spain.osm.pbf
+          9699f30b312e4ae2f8b6479746a49fc03c00e7adab8bf238ffe46ba3c2708092  canary-islands.osm.pbf
+          SPAIN_RECIPE_LOCAL_1_END
+          cat > scripts/build-spain-graph.sh <<'SPAIN_RECIPE_LOCAL_2_END'
+          #!/usr/bin/env bash
+          # Build one new graph across both verified extracts. No mobile files are involved.
+          set -euo pipefail
+          WORK=$(realpath "${1:?work directory required}"); SRC="$WORK/pbf"; OUT="$WORK/out"
+          for f in spain canary-islands; do
+            test "$(osmium fileinfo -g header.option.osmosis_replication_timestamp "$SRC/$f.osm.pbf")" = '2026-12-16T21:21:18Z'
+          done
+          ( cd "$SRC"; sha256sum -c ../../manifest/spain-inputs.sha256 )
+          test ! -e "$OUT"
+          mkdir -p "$OUT/tiles"
+          export OSMIUM_POOL_THREADS=1
+          printf 'Merge Spain and Canary Islands into one dated OSM input:\n'
+          time -p osmium merge -f 'pbf,pbf_compression=lz4' -o "$WORK/spain-merged.osm.pbf" "$SRC/spain.osm.pbf" "$SRC/canary-islands.osm.pbf"
+          sha256sum "$WORK/spain-merged.osm.pbf" | tee "$WORK/merged.sha256"
+          rm -f "$SRC/spain.osm.pbf" "$SRC/canary-islands.osm.pbf"
+          avail=$(df -PB1 "$WORK" | awk 'NR==2{print $4}')
+          printf 'Available bytes after merge and releasing redundant inputs: %s\n' "$avail"
+          if (( avail < 18000000000 )); then printf '%s\n' '::error title=Spain disk gate::Less than 18 GB after merge; stopped before building the graph'; exit 3; fi
+          [[ $(valhalla_build_tiles --version 2>&1) == *3.9.3* ]]
+          cd "$OUT"
+          valhalla_build_config > config-template.json
+          python3.12 - <<'PY'
+          import json,pathlib
+          root=pathlib.Path.cwd(); c=json.loads((root/'config-template.json').read_text());d=c['mjolnir']
+          d.update(tile_dir=str(root/'tiles'),tile_extract=str(root/'spain-graph.tar'),concurrency=1,include_pedestrian=False,include_bicycle=False,include_driving=True,max_cache_size=240_000_000,use_lru_mem_cache=True,lru_mem_cache_hard_control=True)
+          for k in ('tile_url','tile_url_gz','tile_url_remote','traffic_extract','traffic_url'):d.pop(k,None)
+          c.pop('httpd',None);(root/'valhalla.json').write_text(json.dumps(c))
+          PY
+          PBF="$WORK/spain-merged.osm.pbf"
+          probe() { df -PB1 "$WORK"; awk '/^MemAvailable:/{print}' /proc/meminfo; }
+          probe; time -p valhalla_build_tiles -c valhalla.json -e parseways "$PBF" 2>&1 | tee 01-parseways.log
+          probe; time -p valhalla_build_tiles -c valhalla.json -s parserelations -e parsenodes "$PBF" 2>&1 | tee 02-relations-nodes.log
+          probe; time -p valhalla_build_tiles -c valhalla.json -s buildareas -e build "$PBF" 2>&1 | tee 03-build.log
+          probe; time -p valhalla_build_tiles -c valhalla.json -s enhance -e cleanup "$PBF" 2>&1 | tee 04-validate.log
+          probe; valhalla_build_extract -c valhalla.json
+          sha256sum spain-graph.tar | tee spain-graph.sha256
+          SPAIN_RECIPE_LOCAL_2_END
+          cat > scripts/qa-spain-routes.py <<'SPAIN_RECIPE_LOCAL_3_END'
+          #!/usr/bin/env python3
+          """Connectivity QA for a neutral OSM graph, not a legal truck-routing validation."""
+          import json, math
+          from pathlib import Path
+          from valhalla import Actor, ValhallaError
+
+          out=Path('work/out').resolve()
+          cfg=json.loads((out/'valhalla.json').read_text())
+          cfg['mjolnir']['tile_dir']=str(out/'no-loose-tiles')
+          cfg['mjolnir']['tile_extract']=str(out/'spain-graph.tar')
+          assert Path(cfg['mjolnir']['tile_extract']).is_file()
+          actor=Actor(cfg)
+          places={
+           'A Coruna':(43.3623,-8.4115),'Malaga':(36.7213,-4.4214),
+           'Pamplona':(42.8169,-1.6440),'Sevilla':(37.3891,-5.9845),
+           'Murcia':(37.9922,-1.1307),'Merida':(38.9161,-6.3434),
+           'Valencia':(39.4699,-0.3763),'Palma':(39.5700,2.6502),
+           'Inca':(39.7211,2.9109),'Eivissa':(38.9100,1.4350),'Sant Antoni':(38.9804,1.3036),
+           'Mao':(39.8890,4.2653),'Ciutadella':(40.0019,3.8372),
+           'Santa Cruz de Tenerife':(28.4636,-16.2518),'La Laguna':(28.4872,-16.3140),
+           'Las Palmas':(28.1248,-15.4300),'Telde':(27.9955,-15.4174),
+           'Ceuta este':(35.8935,-5.3120),'Ceuta oeste':(35.8850,-5.3510),
+           'Melilla centro':(35.2918,-2.9397),'Melilla aeropuerto':(35.2790,-2.9538),
+          }
+          cases=[(['A Coruna','Malaga'],850,1600),(['Pamplona','Sevilla'],600,1250),
+                 (['Sevilla','Murcia'],330,750),(['Sevilla','Merida'],130,350),
+                 (['Valencia','Murcia'],170,360),(['Palma','Inca'],18,65),
+                 (['Eivissa','Sant Antoni'],8,45),(['Mao','Ciutadella'],30,75),
+                 (['Santa Cruz de Tenerife','La Laguna'],4,35),(['Las Palmas','Telde'],8,50),
+                 (['Ceuta este','Ceuta oeste'],2,20),(['Melilla centro','Melilla aeropuerto'],1,15)]
+          waters=[('Valencia','Palma'),('Malaga','Ceuta este'),('Malaga','Melilla centro'),
+                  ('Santa Cruz de Tenerife','Las Palmas')]
+          truck=dict(height=3.7,width=2.5,length=12,weight=18,axle_load=7,axle_count=3,hazmat=False,use_ferry=0)
+
+          def get_trip(names):
+              locs=[{'lat':places[n][0],'lon':places[n][1],'type':'break','radius':750,'search_cutoff':2500} for n in names]
+              result=actor.route({'locations':locs,'costing':'truck','units':'kilometers','costing_options':{'truck':truck}})
+              return result['trip']
+
+          def ferry(trip):
+              # Valhalla 3.9.3 direction enum: FerryEnter=28 / FerryExit=29.
+              return bool(trip['summary'].get('has_ferry')) or any(
+                  leg.get('summary',{}).get('has_ferry') or any(m.get('type') in (28,29) or m.get('ferry') is True for m in leg.get('maneuvers',[]))
+                  for leg in trip['legs'])
+
+          report={'scope':'Connectivity on the exact release tar. No authorization for road use or ferries.','road_cases':[],'water_cases':[]}
+          for names,lo,hi in cases:
+              for route in (names,names[::-1]):
+                  trip=get_trip(route)
+                  km,sec=trip['summary']['length'],trip['summary']['time']
+                  assert lo<=km<=hi and math.isfinite(sec) and sec>0, (route,km,sec)
+                  assert len(trip['legs'])==len(route)-1 and all(l['shape'] and l['maneuvers'] for l in trip['legs']),route
+                  assert not ferry(trip), ('Unexpected ferry on a land test',route)
+                  print('Road connectivity passed:',route,km,flush=True)
+                  report['road_cases'].append({'route':route,'km':km,'seconds':sec,'costing':'truck','legs':len(trip['legs']),'ferry':False})
+          for water in waters:
+              for route in (water,water[::-1]):
+                  try:trip=get_trip(route)
+                  except ValhallaError as e:
+                      if str(e).strip().lower().rstrip('.') not in ('no path could be found for input','no suitable edges near location'):
+                          raise
+                      record={'route':route,'status':'no route returned','reason':str(e)}
+                  else:
+                      assert ferry(trip), ('Possible unsupported road-only water crossing',route)
+                      record={'route':route,'status':'explicit ferry in graph; rejected as road-only','reason':'Ferry edges are not verified for truck use'}
+                  print('Water guard passed:',record,flush=True)
+                  report['water_cases'].append(record)
+          (out/'qa-spain-routes.json').write_text(json.dumps(report,indent=2)+'\n')
+          SPAIN_RECIPE_LOCAL_3_END
+          cat > LICENSE <<'SPAIN_RECIPE_LOCAL_4_END'
+          MIT License
+
+          Copyright (c) 2026 spain-north-osm-valhalla-graph contributors
+
+          Permission is hereby granted, free of charge, to any person obtaining a copy
+          of this software and associated documentation files (the "Software"), to deal
+          in the Software without restriction, including without limitation the rights
+          to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+          copies of the Software, and to permit persons to whom the Software is
+          furnished to do so, subject to the following conditions:
+
+          The above copyright notice and this permission notice shall be included in all
+          copies or substantial portions of the Software.
+
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+          IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+          FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+          AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+          LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+          OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+          SOFTWARE.
+          SPAIN_RECIPE_LOCAL_4_END
+      - name: Toolchain (Osmium 1.13.1 and Valhalla 3.9.3, pinned by hash)
+        run: |
+          test "$(python3.12 -c 'import sys; print(sys.version_info[:2])')" = '(3, 12)'
+          mkdir -p "$RUNNER_TEMP/osmium"
+          curl -fsSL --retry 2 --max-time 120 -o "$RUNNER_TEMP/osmium/osmium.deb" 'https://deb.debian.org/debian/pool/main/o/osmium-tool/osmium-tool_1.13.1-1_amd64.deb'
+          curl -fsSL --retry 2 --max-time 120 -o "$RUNNER_TEMP/osmium/boost.deb" 'https://deb.debian.org/debian/pool/main/b/boost1.74/libboost-program-options1.74.0_1.74.0+ds1-21_amd64.deb'
+          (cd "$RUNNER_TEMP/osmium"; printf '%s\n' '13c2ec30b3ee82f369e638705ee5607e302168b500524d31078aa2215a3dff68  osmium.deb' '94b9461b92d24df7926eebc29c57e8360ea127afd99e264d640c9d2ff6db8bb7  boost.deb' | sha256sum -c -; dpkg-deb -x osmium.deb .; dpkg-deb -x boost.deb .)
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/osmium/usr/lib/x86_64-linux-gnu"
+          "$RUNNER_TEMP/osmium/usr/bin/osmium" --version
+          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/osmium/usr/bin" >> "$GITHUB_PATH"
+          python3.12 -m venv "$RUNNER_TEMP/graph-venv"
+          mkdir -p "$RUNNER_TEMP/wheels"
+          curl -fsSL --retry 2 --max-time 180 -o "$RUNNER_TEMP/wheels/pyvalhalla-3.9.3-cp312-abi3-manylinux_2_28_x86_64.whl" 'https://files.pythonhosted.org/packages/33/04/1ac26dad7a2933684b03a7569ad519777eeb1742c1942eba76144504d5a8/pyvalhalla-3.9.3-cp312-abi3-manylinux_2_28_x86_64.whl' 
+          echo "3b9aea5b8035ca5a5cb3073f8ca36a85402ec6cc6b629e47f3f1e7bc5a4d7873  $RUNNER_TEMP/wheels/pyvalhalla-3.9.3-cp312-abi3-manylinux_2_28_x86_64.whl" | sha256sum -c -
+          "$RUNNER_TEMP/graph-venv/bin/python" -m pip install --no-index --no-deps "$RUNNER_TEMP/wheels/pyvalhalla-3.9.3-cp312-abi3-manylinux_2_28_x86_64.whl"
+          echo "$RUNNER_TEMP/graph-venv/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/graph-venv/lib/python3.12/site-packages/valhalla/bin" >> "$GITHUB_PATH"
+      - name: Download the two pinned public extracts
+        run: |
+          mkdir -p work/pbf
+          python3.12 - <<'PY_FETCH_NORTH'
+          import json, pathlib, subprocess, time
+          manifest = json.loads(pathlib.Path('manifest/spain-inputs.json').read_text())
+          transient_curl = {6, 7, 18, 28, 52, 55, 56}
+          transient_http = {'408', '500', '502', '503', '504'}
+          for name, item in manifest.items():
+              dest = pathlib.Path('work/pbf') / (name + '.osm.pbf')
+              partial = dest.with_suffix('.part')
+              for attempt in range(1, 4):
+                  partial.unlink(missing_ok=True)
+                  print(f'downloading {name}: IPv4, attempt {attempt}/3', flush=True)
+                  result = subprocess.run([
+                      'curl', '--ipv4', '--fail', '--silent', '--show-error', '--location',
+                      '--proto', '=https', '--proto-redir', '=https',
+                      '--connect-timeout', '15', '--max-time', '420',
+                      '--write-out', '%{http_code}', '--output', str(partial), item['url'],
+                  ], stdout=subprocess.PIPE, text=True, check=False)
+                  http = result.stdout.strip() or '000'
+                  if result.returncode == 0:
+                      if partial.stat().st_size != item['expected']:
+                          print(f'::error title=Geofabrik extract size::{name}: expected {item["expected"]} bytes, got {partial.stat().st_size}', flush=True)
+                          raise SystemExit(1)
+                      partial.rename(dest)
+                      break
+                  retryable = result.returncode in transient_curl or http in transient_http
+                  if not retryable or attempt == 3:
+                      print(f'::error title=Geofabrik download::{name}: curl exit {result.returncode}, HTTP {http}, attempt {attempt}/3', flush=True)
+                      raise SystemExit(1)
+                  time.sleep(5 * attempt)
+          PY_FETCH_NORTH
+      - name: Build one Spain-wide graph (and recheck 18 GB after merge)
+        run: bash scripts/build-spain-graph.sh work
+      - name: QA road connectivity and water crossings on the written tar
+        run: python3.12 scripts/qa-spain-routes.py
+      - name: Publish only the OSM graph, route QA, hashes and attribution
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(stat -c %s work/out/spain-graph.tar)" -lt 2147483648 || { echo '::error title=Release asset size::Graph does not fit in a single asset below 2 GiB; stopped without publishing'; exit 3; }
+          (cd work/out && sha256sum -c spain-graph.sha256)
+          cat > ATTRIBUTION.txt <<'ATTR_SPAIN'
+          Spanish offline OSM routing graph, data snapshot 2026-12-16T21:21:18Z, Valhalla 3.9.3 (MIT).
+          Contains information © OpenStreetMap contributors: https://www.openstreetmap.org/copyright
+          The derived routing database spain-graph.tar is distributed under ODbL 1.0: https://opendatacommons.org/licenses/odbl/1-0/
+          Sources: Geofabrik Spain and Canary Islands, matching OSM replication cut 261216.
+          Connectivity QA is not verification of legal HGV restrictions, temporary signs, tunnel restrictions, ferries or road safety.
+          This release contains only OSM data and build evidence. It is not an app or an Android map package.
+          ATTR_SPAIN
+          gh release create spain-261216 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft work/out/spain-graph.tar work/out/spain-graph.sha256 work/out/qa-spain-routes.json work/merged.sha256 ATTRIBUTION.txt --title 'Spain OSM routing graph 261216' --notes-file ATTRIBUTION.txt
+          gh release edit spain-261216 --repo "$GITHUB_REPOSITORY" --draft=false

@@ -1,0 +1,36 @@
+name: probe-osm-connectivity
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: ${{ toJSON(github.event.repository.private) == 'false' && github.ref_name == github.event.repository.default_branch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Report HTTPS reachability for public OSM sources
+        shell: bash
+        run: |
+          set -eu
+          probe() {
+            label=$1
+            url=$2
+            mode=${3:-auto}
+            family=()
+            if [ "$mode" = 'ipv4' ]; then family=(--ipv4); fi
+            result=0
+            row=$(curl "${family[@]}" --silent --show-error --location --fail \
+              --proto '=https' --proto-redir '=https' \
+              --connect-timeout 8 --max-time 20 --range 0-65535 \
+              --max-filesize 65536 --output /dev/null \
+              --write-out 'HTTP=%{http_code} bytes=%{size_download} speed_Bps=%{speed_download} time_s=%{time_total}' "$url") || result=$?
+            line="$label: $row curl_exit=$result"
+            printf '%s\n' "$line"
+            printf '::notice title=OSM reachability::%s\n' "$line"
+          }
+          probe geofabrik-exact https://download.geofabrik.de/europe/spain/aragon/aragon-261215.osm.pbf
+          probe geofabrik-exact-v4 https://download.geofabrik.de/europe/spain/aragon/aragon-261215.osm.pbf ipv4
+          probe osm-france-different-cut https://download.openstreetmap.fr/extracts/europe/spain/aragon/huesca-latest.osm.pbf
+          probe bbbike-different-cut https://data.bbbike.org/osm/pbf/region/europe/spain.osm.pbf
+          probe huggingface-different-snapshot 'https://huggingface.co/datasets/NoeFlandre/osm-geofabrik-raw-pbf-extracts/resolve/main/aragon-latest.osm.pbf?download=true'
